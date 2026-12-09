@@ -76,8 +76,12 @@ class MCPConfig(BaseModel):
 
 class ModelConfig(BaseModel):
     model: str = Field(default="openai/qwen3:32b")
-    base_url: str | None = Field(default="http://10.13.1.11:30000/v1")
-    api_key: str = Field(default="sk-test")
+    # No hardcoded internal endpoints or credential-shaped fallbacks: callers
+    # must supply the real per-user/per-mission configuration. Previously these
+    # defaulted to an internal LAN URL (http://10.13.1.11:30000/v1) and
+    # "sk-test", leaking infrastructure details and silently misrouting calls.
+    base_url: str | None = Field(default=None)
+    api_key: str = Field(default="")
     show_thinking: bool = Field(default=True)
     debug: bool = Field(default=False)
     temperature: float | None = Field(default=0.0)
@@ -96,13 +100,20 @@ class MCPProxyClient:
     Client for proxying requests to the REST MCP server.
     """
 
-    def __init__(self, url: str | None = None, timeout: int | None = None, model_config: ModelConfig = ModelConfig()):
+    def __init__(
+        self,
+        url: str | None = None,
+        timeout: int | None = None,
+        model_config: ModelConfig = ModelConfig(),
+        api_token: str | None = None,
+    ):
         """
         Initialize the MCP Proxy Client.
 
         Args:
             url: The base URL for the REST MCP server. If not provided, uses settings.REST_MCP_BASE_URL.
             timeout: The timeout for requests in seconds. If not provided, uses settings.REST_MCP_REQUEST_TIMEOUT.
+            api_token: Optional bearer token for the container REST API (REST_MCP_API_TOKEN).
         """
         if settings.REST_MCP_SERVER_LOCAL:
             self.base_url = settings.REST_MCP_BASE_URL
@@ -111,6 +122,7 @@ class MCPProxyClient:
         self.timeout = timeout or settings.REST_MCP_REQUEST_TIMEOUT
         self.verify_ssl = settings.REST_MCP_VERIFY_SSL
         self.model_config = model_config
+        self.api_token = api_token
 
         # Ensure base_url doesn't end with a slash
         if self.base_url.endswith("/"):
@@ -150,6 +162,10 @@ class MCPProxyClient:
             "Accept": "application/json",
             "Content-Type": "application/json",
         }
+
+        # Authenticate against the container REST API when a token is configured.
+        if self.api_token:
+            default_headers["Authorization"] = f"Bearer {self.api_token}"
 
         # For SSE requests, set the proper headers
         if stream:

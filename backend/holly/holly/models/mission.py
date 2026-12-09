@@ -291,7 +291,10 @@ class Mission(models.Model):
 
             url = f"http://{container_ip}:{settings.REST_MCP_SERVER_PORT}/api/git/jobs/{job_id}"
 
-            response = requests.get(url, timeout=10)
+            # Lazy import to avoid a models<->services import cycle at module load.
+            from holly.holly.services.container_auth import container_api_headers
+
+            response = requests.get(url, headers=container_api_headers(self.id), timeout=10)
             response.raise_for_status()
             return response.json()
 

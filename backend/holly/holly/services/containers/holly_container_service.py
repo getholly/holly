@@ -11,6 +11,7 @@ from loguru import logger
 from pydantic import BaseModel
 
 from holly.holly.services.common.errors import ContainerStartError, NetworkCreateError
+from holly.holly.services.container_auth import container_api_token
 from holly.holly.services.containers.docker_container_manager import DockerContainerManager
 from holly.holly.services.containers.docker_network_manager import DockerNetworkManager
 from holly.holly.services.containers.network_utils import increment_ip
@@ -133,7 +134,16 @@ class HollyContainerService(ContainerServiceInterface):
             ContainerStartError: If the container cannot be started
         """
         session_id = str(session.id)
-        environment.update({"SESSION_ID": session_id, "AUTH_TOKEN": auth_token})
+        # REST_MCP_API_TOKEN: per-mission bearer token enforced by the container
+        # REST API (see services/container_auth.py). Keeps the API from being
+        # open to anyone who can reach the published container ports.
+        environment.update(
+            {
+                "SESSION_ID": session_id,
+                "AUTH_TOKEN": auth_token,
+                "REST_MCP_API_TOKEN": container_api_token(session.id),
+            }
+        )
         container_name = f"holly-container-{session_id}"
         workdir = Path(f"/tmp/holly-container-{session_id}")  # noqa: S108
 

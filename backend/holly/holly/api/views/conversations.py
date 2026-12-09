@@ -20,6 +20,7 @@ from ninja_jwt.authentication import JWTAuth
 
 from holly.holly.api.auth import AsyncJWTAuth
 from holly.holly.api.proxy import MCPProxyClient, ModelConfig
+from holly.holly.services.container_auth import container_api_headers, container_api_token
 from holly.holly.api.schemas import Conversation, ConversationSummary, MessageCreate
 from holly.holly.api.schemas import Message as MessageSchema
 from holly.holly.eventstream import send_conversation_event
@@ -310,7 +311,7 @@ async def send_message(request: HttpRequest, conversation_id: str, message_creat
     # Verify container REST API is responsive before sending message
     health_url = f"{container_url}/api/health"
     try:
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(headers=container_api_headers(mission_id)) as client:
             response = await client.get(health_url, timeout=settings.REST_MCP_HEALTH_CHECK_TIMEOUT)
             response.raise_for_status()
             logger.info(f"Container REST API health check passed for mission {mission_id}")
@@ -365,7 +366,12 @@ async def send_message(request: HttpRequest, conversation_id: str, message_creat
 
         model_config = await get_model_config(request.user, await get_llm_id())
         adjusted_model_config = ModelConfig(**_mc_for_container_dict(model_config))
-        mcp_client = MCPProxyClient(url=container_url, timeout=settings.REST_MCP_REQUEST_TIMEOUT, model_config=adjusted_model_config)
+        mcp_client = MCPProxyClient(
+            url=container_url,
+            timeout=settings.REST_MCP_REQUEST_TIMEOUT,
+            model_config=adjusted_model_config,
+            api_token=container_api_token(mission_id),
+        )
 
         # Send the message to the external API; if conversation is missing remotely, create and retry once
         endpoint = f"/api/conversations/{conversation_id}/messages"
@@ -464,7 +470,12 @@ async def start_conversation_sse(request: HttpRequest, conversation_id: str) -> 
 
             model_config = await get_model_config(request.user, await get_llm_id())
             adjusted_model_config = ModelConfig(**_mc_for_container_dict(model_config))
-            mcp_client = MCPProxyClient(url=container_url, timeout=settings.REST_MCP_REQUEST_TIMEOUT, model_config=adjusted_model_config)
+            mcp_client = MCPProxyClient(
+            url=container_url,
+            timeout=settings.REST_MCP_REQUEST_TIMEOUT,
+            model_config=adjusted_model_config,
+            api_token=container_api_token(mission_id),
+        )
 
             # Start the SSE stream to the external API
             async with httpx.AsyncClient(verify=mcp_client.verify_ssl, timeout=mcp_client.timeout) as client:
@@ -472,6 +483,7 @@ async def start_conversation_sse(request: HttpRequest, conversation_id: str) -> 
                 headers = {
                     "Accept": "text/event-stream",
                     "Content-Type": "application/json",
+                    "Authorization": f"Bearer {container_api_token(mission_id)}",
                 }
 
                 async with client.stream("GET", url, headers=headers, timeout=None) as response:
@@ -485,6 +497,7 @@ async def start_conversation_sse(request: HttpRequest, conversation_id: str) -> 
                                 "title": f"Conversation {conversation_id[:8]}",
                                 **adjusted_model_config.model_dump(),
                             },
+                            headers=container_api_headers(mission_id),
                             timeout=30,
                         )
                         # Reopen the stream after creation
@@ -587,8 +600,14 @@ async def send_message_sse(
         tools = await mission.aget_tools()
         model_config = await get_model_config(request.user, message_create.id or await get_llm_id(), mcp_tools=tools)
         adjusted_model_config = ModelConfig(**_mc_for_container_dict(model_config))
-        logger.info(f"using model config: {adjusted_model_config}")
-        mcp_client = MCPProxyClient(url=container_url, timeout=settings.REST_MCP_REQUEST_TIMEOUT, model_config=adjusted_model_config)
+        # Never log the full model config: it contains the user's provider API key.
+        logger.info(f"using model config for mission {mission_id}: model={adjusted_model_config.model}")
+        mcp_client = MCPProxyClient(
+            url=container_url,
+            timeout=settings.REST_MCP_REQUEST_TIMEOUT,
+            model_config=adjusted_model_config,
+            api_token=container_api_token(mission_id),
+        )
 
         async def sse_event_generator() -> AsyncGenerator[str, None]:
             """
