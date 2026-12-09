@@ -45,9 +45,13 @@ EXPOSE 8090
 RUN uv sync
 
 ENV SHELLTOOLS_DIR=/app/aiagents
-ENV BASE_URL=http://10.13.1.11:11434/v1
-ENV API_KEY=sk_sglang_8bH7pQd2fWzX9yEaRkLpM3vN5xGtCuBvJ4wAsZxDcVfGgHjJkLmnOpQrStUvWxYz
-ENV MODEL=openai/qwen3:32b
+
+# LLM endpoint credentials MUST be provided at runtime (docker run -e / compose
+# env / orchestrator). Never bake API keys or internal endpoint IPs into the image:
+# every tenant container and any prompt-injected agent can read the image ENV.
+# ENV BASE_URL=...
+# ENV API_KEY=...
+# ENV MODEL=...
 
 WORKDIR /data
 

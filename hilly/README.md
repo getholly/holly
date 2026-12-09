@@ -31,18 +31,20 @@ docker-compose up -d
 
 1. **Using a VNC client:**
    - Connect to: `localhost:5901`
-   - Password: `vncpassword` (default, can be changed in docker-compose.yml)
+   - Password: the unique `PASSWORD` you set in the environment (there is no
+     default — container setup refuses to start with a known/weak password)
 
 2. **Using noVNC (browser):**
    - Open: http://localhost:6080/vnc.html
-   - Password: `vncpassword`
+   - Password: the same unique `PASSWORD`
 
 ## Configuration
 
 You can configure the following environment variables in the docker-compose.yml:
 
 - `USER`: The username for the VNC user (default: vncuser)
-- `PASSWORD`: The password for VNC access (default: vncpassword)
+- `PASSWORD`: The password for VNC access (required; must be unique and not a
+  known default — the setup script fails fast otherwise)
 - `RESOLUTION`: The screen resolution (default: 1920x1080)
 
 ## Project Structure
