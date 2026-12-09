@@ -43,8 +43,13 @@ jobs:
       - name: Configure Git for submodules
         run: |
           cd ${{ steps.repo-branch.outputs.CHECKOUT_DIR }}
-          # Configure Git to use HTTPS with PAT instead of SSH for GitHub
-          git config --global url."https://x-access-token:${{ secrets.SUBMODULE_TOKEN }}@github.com/".insteadOf "git@github.com:"
+          # Configure Git to use HTTPS with PAT instead of SSH for GitHub.
+          # Scoped via GIT_CONFIG_* env vars so the PAT is NOT persisted in the
+          # runner's global ~/.gitconfig (leaks to all later jobs on this
+          # self-hosted runner).
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="url.https://x-access-token:${{ secrets.SUBMODULE_TOKEN }}@github.com/.insteadOf"
+          export GIT_CONFIG_VALUE_0="git@github.com:"
           # Initialize and update submodules with the new configuration
           git submodule sync --recursive
           git submodule update --init --recursive

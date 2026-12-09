@@ -11,6 +11,12 @@
 **/.env.*
 !**/.env.example
 
+# Private keys: deploy workflows copy runner PEMs into the checkout dir;
+# never let them land in an image layer (root Dockerfile does COPY . /app/).
+**/*.pem
+**/*.key
+!**/*.pub
+
 # Python caches and virtualenvs
 **/__pycache__/
 **/*.py[cod]
