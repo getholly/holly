@@ -8,5 +8,5 @@ urlpatterns = [
     # Removed: github-app-success/ - template-based view
     # Removed: installations/ - template-based view
     # Removed: repositories/ - template-based view
-    path("repository-token/<str:owner>/<str:repo>/", github_apps.get_repository_token, name="get_repository_token"),
+    # Removed: repository-token/ - exposed raw installation tokens to the browser; see views.py
 ]

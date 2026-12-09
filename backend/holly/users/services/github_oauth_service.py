@@ -320,12 +320,21 @@ class GitHubOAuthService:
 
         previous_owner = None
         if social_account.user and social_account.user != user:
+            # SECURITY: refuse to silently reassign a GitHub identity between Holly
+            # accounts. Whoever controls a GitHub account would otherwise be able to
+            # move the linkage to their own account and destroy the previous owner's
+            # installations (account-linkage takeover). The previous owner must
+            # disconnect the account first.
             previous_owner = social_account.user
-            logger.info(
-                "Reassigning GitHub social account %s from user %s to user %s",
+            logger.warning(
+                "Refusing to reassign GitHub social account %s from user %s to user %s",
                 github_id,
                 social_account.user_id,
                 user.id,
+            )
+            raise ValueError(
+                "This GitHub account is already linked to a different Holly account. "
+                "Disconnect it from that account before connecting it here."
             )
 
         social_account.user = user

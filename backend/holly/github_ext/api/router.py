@@ -234,21 +234,34 @@ def handle_installation_callback(request: HttpRequest, payload: InstallationCall
         github_app = GitHubAppIntegration()
         installation_info = github_app.get_installation_info(payload.installation_id)
 
-        # Save the installation even if we couldn't fetch full info (network issues)
-        # We can update the details later when network is stable
-        if installation_info:
-            account_name = installation_info.get("account", {}).get("login", "")
-            account_type = installation_info.get("account", {}).get("type", "").lower()
-            permissions = installation_info.get("permissions", {})
-            repository_selection = installation_info.get("repository_selection", "selected")
-        else:
+        # Fail closed: the installation must be verifiable AND owned by one of the
+        # requesting user's GitHub accounts. The app-wide credentials can see every
+        # installation of the app, so without this check anyone who learns a victim's
+        # installation_id can attach it to their own account and later mint
+        # installation tokens scoped to the victim's repositories.
+        if not installation_info:
             logger.warning(
-                f"Could not fetch installation info for {payload.installation_id}, saving with minimal data"
+                f"Could not fetch installation info for {payload.installation_id}; refusing to store unverified installation"
             )
-            account_name = primary_account.github_login  # Use the connected account name as fallback
-            account_type = "user"  # Default assumption
-            permissions = {}
-            repository_selection = "selected"
+            return {"success": False, "message": "Could not verify installation", "installation_id": None}
+
+        account_login = (installation_info.get("account", {}).get("login") or "").lower()
+        owned_logins = {(acct.github_login or "").lower() for acct in request.user.github_accounts.all()}
+        if not account_login or account_login not in owned_logins:
+            logger.warning(
+                f"User {request.user.id} attempted to attach installation {payload.installation_id} "
+                f"owned by '{account_login}', which is not linked to their GitHub accounts"
+            )
+            return {
+                "success": False,
+                "message": "Installation does not belong to your GitHub account",
+                "installation_id": None,
+            }
+
+        account_name = installation_info.get("account", {}).get("login", "")
+        account_type = installation_info.get("account", {}).get("type", "").lower()
+        permissions = installation_info.get("permissions", {})
+        repository_selection = installation_info.get("repository_selection", "selected")
 
         # Save to the new user-centric model
         from holly.users.github_models import GitHubAccountInstallation

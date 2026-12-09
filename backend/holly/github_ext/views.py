@@ -2,7 +2,7 @@ import time
 
 from allauth.socialaccount.models import SocialAccount
 from django.contrib.auth.decorators import login_required
-from django.http import HttpResponse, HttpResponseRedirect, JsonResponse
+from django.http import HttpResponse, HttpResponseRedirect
 from django.urls import reverse
 from django.views.decorators.csrf import csrf_exempt
 from loguru import logger
@@ -61,18 +61,27 @@ def github_app_callback(request):
     github_app = GitHubAppIntegration()
     installation_info = github_app.get_installation_info(installation_id)
 
-    # Save the installation even if we couldn't fetch full info
-    if installation_info:
-        account_name = installation_info.get("account", {}).get("login", "")
-        account_type = installation_info.get("account", {}).get("type", "").lower()
-        permissions = installation_info.get("permissions", {})
-        repository_selection = installation_info.get("repository_selection", "selected")
-    else:
-        # Fallback to minimal data
-        account_name = primary_account.github_login
-        account_type = "user"
-        permissions = {}
-        repository_selection = "selected"
+    # Fail closed and verify ownership: the app-wide credentials can see every
+    # installation of the app, so without this check a user who learns a victim's
+    # installation_id can attach it to their own account (see also the JSON API
+    # callback in api/router.py).
+    if not installation_info:
+        logger.warning(f"Could not fetch installation info for {installation_id}; refusing to store unverified installation")
+        return HttpResponse("Could not verify installation", status=400)
+
+    account_login = (installation_info.get("account", {}).get("login") or "").lower()
+    owned_logins = {(acct.github_login or "").lower() for acct in request.user.github_accounts.all()}
+    if not account_login or account_login not in owned_logins:
+        logger.warning(
+            f"User {request.user.id} attempted to attach installation {installation_id} "
+            f"owned by '{account_login}', which is not linked to their GitHub accounts"
+        )
+        return HttpResponse("Installation does not belong to your GitHub account", status=403)
+
+    account_name = installation_info.get("account", {}).get("login", "")
+    account_type = installation_info.get("account", {}).get("type", "").lower()
+    permissions = installation_info.get("permissions", {})
+    repository_selection = installation_info.get("repository_selection", "selected")
 
     GitHubAccountInstallation.objects.update_or_create(
         user_github_account=primary_account,
@@ -92,43 +101,8 @@ def github_app_callback(request):
 
 # Removed: github_app_success - template-based view, functionality moved to SPA
 # Removed: list_installations - template-based view, functionality moved to SPA
-
-
-@login_required
-def get_repository_token(request, owner, repo):
-    """
-    Get an installation token for accessing a repository.
-    """
-    try:
-        social_account = SocialAccount.objects.get(user=request.user, provider="github")
-        installations = GitHubAppInstallation.objects.filter(social_account=social_account)
-
-        if not installations.exists():
-            return JsonResponse({"error": "No GitHub App installations found"}, status=400)
-
-        # Find an installation that has access to the requested repository
-        # For simplicity, we'll just use the first installation
-        # In a real-world scenario, we would check which installation has access to the specific repo
-        installation = installations.first()
-
-        github_app = GitHubAppIntegration()
-        token = github_app.get_installation_token(installation.installation_id)
-
-        if not token:
-            return JsonResponse({"error": "Failed to get installation token"}, status=500)
-
-        # Return the token - in a real app, you might not want to expose this directly
-        # Instead, you might use it to perform server-side actions
-        return JsonResponse(
-            {
-                "success": True,
-                "token": token,
-                "token_type": "installation",
-                "installation_id": installation.installation_id,
-            }
-        )
-
-    except SocialAccount.DoesNotExist:
-        return JsonResponse({"error": "GitHub account not connected"}, status=400)
-    except Exception as e:  # noqa: BLE001
-        return JsonResponse({"error": str(e)}, status=500)
+# Removed: get_repository_token - was returning a raw GitHub App installation
+# token to browser JavaScript (XSS/log/referrer exposure) for an arbitrary
+# owner/repo with no ownership check, and was itself broken (NameError:
+# GitHubAppInstallation was never imported). No in-repo consumers existed;
+# use server-side flows (mission service / GIT_ASKPASS) for authenticated ops.

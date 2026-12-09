@@ -572,10 +572,10 @@ def start_mission_sse(request: HttpRequest, mission_id: str, token: Optional[str
                 request.user = user
                 logger.info(f"Successfully authenticated user {user.id} via token for mission {mission_id}")
         except Exception as e:
-            error_type = type(e).__name__
-            logger.error(f"Token validation failed for mission {mission_id}: {error_type} - {e}")
+            # Log internals server-side; never echo exception details to the client.
+            logger.error(f"Token validation failed for mission {mission_id}: {type(e).__name__} - {e}")
             return StreamingHttpResponse(
-                f'data: {{"error": "Invalid or expired token", "detail": "{error_type}"}}\n\n',
+                'data: {"error": "Invalid or expired token"}\n\n',
                 content_type="text/event-stream",
                 status=http.HTTPStatus.UNAUTHORIZED,
             )
