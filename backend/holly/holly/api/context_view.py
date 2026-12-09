@@ -1,3 +1,5 @@
+from django.conf import settings
+from django.contrib.auth.decorators import login_required
 from django.http import JsonResponse
 from django.views.decorators.csrf import ensure_csrf_cookie
 from loguru import logger
@@ -5,11 +7,14 @@ from loguru import logger
 from holly.holly.models import LLM
 
 
+@login_required
 @ensure_csrf_cookie
 def get_dev_context(request):
     """
     Provides the context data needed by the Svelte development server.
-    This endpoint is only for development purposes.
+    This endpoint is only for development purposes: it is restricted to
+    authenticated users and returns 404 outside DEBUG so it cannot be used
+    as an unauthenticated information-disclosure endpoint in production.
 
     Args:
         request: The HTTP request
@@ -17,6 +22,9 @@ def get_dev_context(request):
     Returns:
         JsonResponse with context data
     """
+    if not settings.DEBUG:
+        return JsonResponse({"error": "Not found"}, status=404)
+
     logger.info("Serving context data for development")
 
     # Build the same context that would be passed to the template
@@ -28,11 +36,9 @@ def get_dev_context(request):
     context = {
         "isAuthenticated": request.user.is_authenticated,
         "username": request.user.username if request.user.is_authenticated else "",
-        "authToken": getattr(request.user, "auth_token", None),
         "csrfToken": request.META.get("CSRF_COOKIE", ""),
         "email": request.user.email if request.user.is_authenticated else "",
         "repo": "flappy-bird",  # Default for development
-        "username": "Techarge",  # Default for development
         "url": "",  # Add default or logic as needed
         "avatarUrl": avatar_url,
     }
@@ -59,5 +65,6 @@ def get_dev_context(request):
         logger.warning(f"Could not get available LLMs: {e}")
         context["available_llms"] = []
 
-    logger.info(f"Context data: {context}")
+    # Never log the full context: it contains the CSRF token.
+    logger.info(f"Context data for user {request.user.id}: keys={sorted(context.keys())}")
     return JsonResponse(context)

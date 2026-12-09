@@ -63,7 +63,9 @@ logging:
 security:
   brute_force_protection:
     blacklist_threshold: 5
-    blacklist_timeout: 10
+    # 300s (was 10s): a 10-second lockout does not meaningfully slow
+    # password guessing against a published VNC port.
+    blacklist_timeout: 300
 
 data_loss_prevention:
   visible_region:

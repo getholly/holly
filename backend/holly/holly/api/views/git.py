@@ -18,6 +18,7 @@ from ninja_jwt.authentication import JWTAuth
 from pydantic import BaseModel
 
 from holly.github_ext.auth_utils import create_auth_headers, get_best_github_auth, get_github_oauth_token
+from holly.holly.services.container_auth import container_api_headers
 from holly.holly.api.schemas import (
     GitRepositoryClone,
     GitRepositoryResponse,
@@ -242,7 +243,7 @@ async def clone_repository(request: HttpRequest, mission_id: UUID) -> GitReposit
                 create_branch=mission.branch_name,
             )
             logger.info(f"cloning with: {repo_data}")
-            async with httpx.AsyncClient() as client:
+            async with httpx.AsyncClient(headers=container_api_headers(mission.id)) as client:
                 response = await client.post(
                     f"{container_url}/api/git/clone",
                     json=repo_data.dict(),
@@ -292,7 +293,7 @@ async def create_worktree(request: HttpRequest, mission_id: UUID, repo_data: Wor
 
     try:
         # Make the request to the container
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(headers=container_api_headers(mission.id)) as client:
             response = await client.post(
                 f"{container_url}/api/git/worktree",
                 json={
@@ -344,7 +345,7 @@ async def commit_changes(request: HttpRequest, mission_id: UUID, repo_data: Comm
 
     try:
         # Make the request to the container
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(headers=container_api_headers(mission.id)) as client:
             response = await client.post(
                 f"{container_url}/api/git/commit",
                 json={
@@ -397,7 +398,7 @@ async def pull_changes(request: HttpRequest, mission_id: UUID, repo_data: PullRe
 
     try:
         # Make the request to the container
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(headers=container_api_headers(mission.id)) as client:
             response = await client.post(
                 f"{container_url}/api/git/pull",
                 json={"repo_name": repo_data.repo_name, "branch": repo_data.branch},
@@ -445,7 +446,7 @@ async def push_changes(request: HttpRequest, mission_id: UUID, repo_data: PushRe
 
     try:
         # Make the request to the container
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(headers=container_api_headers(mission.id)) as client:
             response = await client.post(
                 f"{container_url}/api/git/push",
                 json={"repo_name": repo_data.repo_name, "branch": repo_data.branch, "force": repo_data.force},
@@ -497,7 +498,7 @@ async def list_branches(
 
     try:
         # Make the request to the container
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(headers=container_api_headers(mission.id)) as client:
             response = await client.post(
                 f"{container_url}/api/git/branches", json={"repo_name": repo_data.repo_name}, timeout=30
             )

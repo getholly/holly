@@ -1,5 +1,11 @@
 .aider*
 .env
+# Ignore all env files (which hold real secrets) except the documented template
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
 .idea
 sys
 warnings
@@ -350,6 +356,10 @@ githubme/tmp/
 
 *.pem
 .env.local-ling
+# Local dev env files (VITE_* values are embedded in bundles anyway; keep them
+# out of the repo so real values never get committed)
+env.local
+**/env.local
 
 .playwright-mcp/
 

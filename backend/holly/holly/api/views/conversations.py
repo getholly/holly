@@ -4,7 +4,6 @@ Conversations API endpoints for the Holly app.
 
 import json
 from collections.abc import AsyncGenerator
-from datetime import datetime
 from functools import wraps
 from typing import Any
 from uuid import uuid4
@@ -12,6 +11,7 @@ from uuid import uuid4
 import httpx
 from asgiref.sync import async_to_sync, sync_to_async
 from django.conf import settings
+from django.utils import timezone
 from django.contrib.auth import get_user_model
 from django.http import HttpRequest, HttpResponse, StreamingHttpResponse
 from loguru import logger
@@ -20,6 +20,7 @@ from ninja_jwt.authentication import JWTAuth
 
 from holly.holly.api.auth import AsyncJWTAuth
 from holly.holly.api.proxy import MCPProxyClient, ModelConfig
+from holly.holly.services.container_auth import container_api_headers, container_api_token
 from holly.holly.api.schemas import Conversation, ConversationSummary, MessageCreate
 from holly.holly.api.schemas import Message as MessageSchema
 from holly.holly.eventstream import send_conversation_event
@@ -75,10 +76,24 @@ def _mc_for_container_dict(mc: ModelConfig) -> dict:
 async def get_model_config(user: User, llm_id: int, mcp_tools: dict | None = None) -> ModelConfig:
     """Return model configuration for the specified LLM and user."""
 
+    from django.db.models import Q
+
+    # Only allow system models or the user's own custom models — never another
+    # user's private LLM config.
+    allowed = Q(is_system=True)
+    if getattr(user, "is_authenticated", False):
+        allowed |= Q(user=user)
+
     try:
-        llm_model = await LLM.objects.aget(id=llm_id)
+        llm_model = await LLM.objects.filter(allowed).aget(id=llm_id)
     except LLM.DoesNotExist:
-        llm_model = await LLM.objects.aget(name="Holly")  # default
+        # Fall back to the default system model; guard against it being missing
+        # or duplicated rather than surfacing a bare 500.
+        try:
+            llm_model = await LLM.objects.filter(is_system=True).aget(name="Holly")
+        except (LLM.DoesNotExist, LLM.MultipleObjectsReturned) as exc:
+            logger.error(f"Default 'Holly' system LLM is unavailable: {exc}")
+            raise
 
     api_key = ""
     if user.is_authenticated:
@@ -296,7 +311,7 @@ async def send_message(request: HttpRequest, conversation_id: str, message_creat
     # Verify container REST API is responsive before sending message
     health_url = f"{container_url}/api/health"
     try:
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(headers=container_api_headers(mission_id)) as client:
             response = await client.get(health_url, timeout=settings.REST_MCP_HEALTH_CHECK_TIMEOUT)
             response.raise_for_status()
             logger.info(f"Container REST API health check passed for mission {mission_id}")
@@ -351,7 +366,12 @@ async def send_message(request: HttpRequest, conversation_id: str, message_creat
 
         model_config = await get_model_config(request.user, await get_llm_id())
         adjusted_model_config = ModelConfig(**_mc_for_container_dict(model_config))
-        mcp_client = MCPProxyClient(url=container_url, timeout=settings.REST_MCP_REQUEST_TIMEOUT, model_config=adjusted_model_config)
+        mcp_client = MCPProxyClient(
+            url=container_url,
+            timeout=settings.REST_MCP_REQUEST_TIMEOUT,
+            model_config=adjusted_model_config,
+            api_token=container_api_token(mission_id),
+        )
 
         # Send the message to the external API; if conversation is missing remotely, create and retry once
         endpoint = f"/api/conversations/{conversation_id}/messages"
@@ -450,7 +470,12 @@ async def start_conversation_sse(request: HttpRequest, conversation_id: str) -> 
 
             model_config = await get_model_config(request.user, await get_llm_id())
             adjusted_model_config = ModelConfig(**_mc_for_container_dict(model_config))
-            mcp_client = MCPProxyClient(url=container_url, timeout=settings.REST_MCP_REQUEST_TIMEOUT, model_config=adjusted_model_config)
+            mcp_client = MCPProxyClient(
+            url=container_url,
+            timeout=settings.REST_MCP_REQUEST_TIMEOUT,
+            model_config=adjusted_model_config,
+            api_token=container_api_token(mission_id),
+        )
 
             # Start the SSE stream to the external API
             async with httpx.AsyncClient(verify=mcp_client.verify_ssl, timeout=mcp_client.timeout) as client:
@@ -458,6 +483,7 @@ async def start_conversation_sse(request: HttpRequest, conversation_id: str) -> 
                 headers = {
                     "Accept": "text/event-stream",
                     "Content-Type": "application/json",
+                    "Authorization": f"Bearer {container_api_token(mission_id)}",
                 }
 
                 async with client.stream("GET", url, headers=headers, timeout=None) as response:
@@ -471,6 +497,7 @@ async def start_conversation_sse(request: HttpRequest, conversation_id: str) -> 
                                 "title": f"Conversation {conversation_id[:8]}",
                                 **adjusted_model_config.model_dump(),
                             },
+                            headers=container_api_headers(mission_id),
                             timeout=30,
                         )
                         # Reopen the stream after creation
@@ -573,8 +600,14 @@ async def send_message_sse(
         tools = await mission.aget_tools()
         model_config = await get_model_config(request.user, message_create.id or await get_llm_id(), mcp_tools=tools)
         adjusted_model_config = ModelConfig(**_mc_for_container_dict(model_config))
-        logger.info(f"using model config: {adjusted_model_config}")
-        mcp_client = MCPProxyClient(url=container_url, timeout=settings.REST_MCP_REQUEST_TIMEOUT, model_config=adjusted_model_config)
+        # Never log the full model config: it contains the user's provider API key.
+        logger.info(f"using model config for mission {mission_id}: model={adjusted_model_config.model}")
+        mcp_client = MCPProxyClient(
+            url=container_url,
+            timeout=settings.REST_MCP_REQUEST_TIMEOUT,
+            model_config=adjusted_model_config,
+            api_token=container_api_token(mission_id),
+        )
 
         async def sse_event_generator() -> AsyncGenerator[str, None]:
             """
@@ -582,6 +615,27 @@ async def send_message_sse(
             while also processing them for database storage and event stream notifications.
             """
             full_content = ""
+            saved = False
+
+            async def _persist_assistant_message() -> None:
+                """Persist the streamed assistant message exactly once (also used on
+                client disconnect so partial output isn't lost)."""
+                nonlocal saved
+                if saved or not full_content.strip():
+                    return
+                try:
+                    await MessageModel.objects.acreate(
+                        id=str(uuid4()),
+                        conversation=mission_conversation,
+                        role="assistant",
+                        content=full_content,
+                    )
+                    mission_conversation.updated_at = timezone.now()
+                    await sync_to_async(mission_conversation.save)()
+                    saved = True
+                except Exception as e:
+                    logger.error(f"{MESSAGE_SAVE_ERROR_MSG}: {e!s}")
+
             try:
                 # Direct streaming to external API without intermediate proxy layer
                 async with httpx.AsyncClient(verify=mcp_client.verify_ssl, timeout=mcp_client.timeout) as client:
@@ -616,17 +670,7 @@ async def send_message_sse(
                                         continue
                                     send_conversation_event(conversation_id, "message", {"text": line})
                                     if line.startswith("data: [DONE]") and full_content:
-                                        try:
-                                            await MessageModel.objects.acreate(
-                                                id=str(uuid4()),
-                                                conversation=mission_conversation,
-                                                role="assistant",
-                                                content=full_content,
-                                            )
-                                            mission_conversation.updated_at = datetime.now()
-                                            await sync_to_async(mission_conversation.save)()
-                                        except Exception as e:
-                                            logger.error(f"{MESSAGE_SAVE_ERROR_MSG}: {e!s}")
+                                        await _persist_assistant_message()
                                     else:
                                         full_content += line[6:]
                                     yield f"{line}\n"
@@ -643,17 +687,7 @@ async def send_message_sse(
 
                             # Save completed message to database
                             if line.startswith("data: [DONE]") and full_content:
-                                try:
-                                    await MessageModel.objects.acreate(
-                                        id=str(uuid4()),
-                                        conversation=mission_conversation,
-                                        role="assistant",
-                                        content=full_content,
-                                    )
-                                    mission_conversation.updated_at = datetime.now()
-                                    await sync_to_async(mission_conversation.save)()
-                                except Exception as e:
-                                    logger.error(f"{MESSAGE_SAVE_ERROR_MSG}: {e!s}")
+                                await _persist_assistant_message()
                             else:
                                 full_content += line[6:]
 
@@ -661,20 +695,21 @@ async def send_message_sse(
                             yield f"{line}\n"
 
             except (httpx.HTTPError, httpx.RequestError) as e:
-                error_msg = f"HTTP error in SSE stream: {e!s}"
-                logger.error(error_msg)
-                yield f'data: {{"error": "Stream interrupted: {error_msg}"}}\n\n'
+                logger.error(f"HTTP error in SSE stream: {e!s}")
+                yield f"data: {json.dumps({'error': 'Stream interrupted'})}\n\n"
                 yield "data: [DONE]\n\n"
             except (json.JSONDecodeError, ValueError) as e:
-                error_msg = f"Data processing error in SSE stream: {e!s}"
-                logger.error(error_msg)
-                yield f'data: {{"error": "Data processing error: {error_msg}"}}\n\n'
+                logger.error(f"Data processing error in SSE stream: {e!s}")
+                yield f"data: {json.dumps({'error': 'Data processing error'})}\n\n"
                 yield "data: [DONE]\n\n"
             except Exception as e:
-                error_msg = f"{SSE_STREAM_ERROR_MSG}: {e!s}"
-                logger.exception(error_msg)
-                yield f'data: {{"error": "Stream interrupted: {error_msg}"}}\n\n'
+                logger.exception(f"{SSE_STREAM_ERROR_MSG}: {e!s}")
+                yield f"data: {json.dumps({'error': 'Stream interrupted'})}\n\n"
                 yield "data: [DONE]\n\n"
+            finally:
+                # On normal completion or client disconnect (GeneratorExit), make
+                # sure any streamed-but-unsaved assistant content is persisted.
+                await _persist_assistant_message()
 
         # Return the SSE response with proper content type and headers
         return StreamingHttpResponse(sse_event_generator(), content_type="text/event-stream", status=200)

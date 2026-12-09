@@ -1,4 +1,7 @@
 name: Docker Compose Deployment(develop branch only)
+permissions:
+  contents: read
+
 on:
   push:
     branches: [develop]
@@ -43,8 +46,13 @@ jobs:
       - name: Configure Git for submodules
         working-directory: ${{ steps.repo-branch.outputs.CHECKOUT_DIR }}
         run: |
-          # Configure Git to use HTTPS with PAT instead of SSH for GitHub
-          git config --global url."https://x-access-token:${{ secrets.SUBMODULE_TOKEN }}@github.com/".insteadOf "git@github.com:"
+          # Configure Git to use HTTPS with PAT instead of SSH for GitHub.
+          # Scoped via GIT_CONFIG_* env vars so the PAT is NOT persisted in the
+          # runner's global ~/.gitconfig, where it would leak into every later
+          # job and repo handled by this self-hosted runner account.
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="url.https://x-access-token:${{ secrets.SUBMODULE_TOKEN }}@github.com/.insteadOf"
+          export GIT_CONFIG_VALUE_0="git@github.com:"
           # Initialize and update submodules with the new configuration
           git submodule sync --recursive
           git submodule update --init --recursive

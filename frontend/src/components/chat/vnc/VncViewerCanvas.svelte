@@ -7,7 +7,9 @@
   let vncWebSocketHost: string = "localhost";
   // This should be the port where websockify is running, typically the same port as the noVNC web UI.
   let vncWebSocketPort: number = 6901;
-  let vncPassword: string = "vncpassword"; // Password for the actual VNC server
+  // SECURITY: no default credential shipped in the bundle; user must supply it
+  // (or the RFB credentialsrequired prompt below collects it).
+  let vncPassword: string = "";
 
   let connectionStatus: string = "Disconnected";
   let rfbInstance: RFB | null = null;

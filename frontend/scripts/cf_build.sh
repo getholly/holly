@@ -51,7 +51,8 @@ else
   npm run build
 fi
 
-# Upload sourcemaps to Highlight
-if [ -z "$HIGHLIGHT_API_KEY" ]; then
+# Upload sourcemaps to Highlight (only when an API key is configured; the
+# previous '-z' test was inverted and would run the uploader with an empty key)
+if [ -n "$HIGHLIGHT_API_KEY" ]; then
   npx --yes @highlight-run/sourcemap-uploader upload --apiKey ${HIGHLIGHT_API_KEY} --path ./build
 fi

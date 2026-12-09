@@ -572,10 +572,10 @@ def start_mission_sse(request: HttpRequest, mission_id: str, token: Optional[str
                 request.user = user
                 logger.info(f"Successfully authenticated user {user.id} via token for mission {mission_id}")
         except Exception as e:
-            error_type = type(e).__name__
-            logger.error(f"Token validation failed for mission {mission_id}: {error_type} - {e}")
+            # Log internals server-side; never echo exception details to the client.
+            logger.error(f"Token validation failed for mission {mission_id}: {type(e).__name__} - {e}")
             return StreamingHttpResponse(
-                f'data: {{"error": "Invalid or expired token", "detail": "{error_type}"}}\n\n',
+                'data: {"error": "Invalid or expired token"}\n\n',
                 content_type="text/event-stream",
                 status=http.HTTPStatus.UNAUTHORIZED,
             )
@@ -892,7 +892,8 @@ def stream_clone_status(request: HttpRequest, mission_id: str):
 
         except Exception as e:
             logger.error(f"Error in SSE stream for mission {mission_id}: {e!s}")
-            yield f"data: {json.dumps({'error': str(e)})}\n\n"
+            # Do not leak internal exception text to the client.
+            yield f"data: {json.dumps({'error': 'stream error'})}\n\n"
         finally:
             # Clean up
             pubsub.unsubscribe(channel)
@@ -969,7 +970,9 @@ def stream_job_status(request: HttpRequest, mission_id: UUID, job_id: str):
 
         except Exception as e:
             logger.error(f"Error in SSE stream for job {job_id}: {e!s}")
-            yield f'data: {{"error": "{str(e)}"}}\n\n'
+            # Generic, JSON-encoded message: never interpolate raw exception text
+            # (avoids event-stream/JSON injection and internal-detail disclosure).
+            yield f"data: {json.dumps({'error': 'stream error'})}\n\n"
         finally:
             # Clean up
             pubsub.unsubscribe(channel)

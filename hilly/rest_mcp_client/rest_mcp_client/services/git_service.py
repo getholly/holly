@@ -1,8 +1,48 @@
 import os
+import re
 import subprocess
 from typing import Dict, Any, Optional, List
 from pathlib import Path
 from loguru import logger
+
+# Askpass helper keeps GitHub credentials out of clone URLs and .git/config.
+_GIT_ASKPASS_SCRIPT = str(Path(__file__).resolve().parent / "git_askpass.sh")
+
+# Repository owner/name segments and branch names are attacker-influenced:
+# they must never contain path separators beyond the owner/repo split, "..",
+# or a leading "-" (which git would interpret as an option).
+_SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+_SAFE_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
+
+
+def _validate_segment(value: str, field: str) -> str:
+    if not value or not _SAFE_SEGMENT_RE.match(value) or ".." in value:
+        raise ValueError(f"Invalid {field}: {value!r}")
+    return value
+
+
+def _validate_repo_name(repo_name: str) -> str:
+    """Validate an 'owner' or 'owner/repo' style name (each segment checked)."""
+    parts = repo_name.split("/")
+    if len(parts) not in (1, 2):
+        raise ValueError(f"Invalid repository name: {repo_name!r}")
+    for part in parts:
+        _validate_segment(part, "repository name segment")
+    return repo_name
+
+
+def _validate_branch(branch: Optional[str], field: str = "branch") -> Optional[str]:
+    if branch is None:
+        return None
+    if (
+        not _SAFE_BRANCH_RE.match(branch)
+        or ".." in branch
+        or "//" in branch
+        or branch.endswith("/")
+        or "@{" in branch
+    ):
+        raise ValueError(f"Invalid {field}: {branch!r}")
+    return branch
 
 
 class GitService:
@@ -20,6 +60,24 @@ class GitService:
         logger.info(f"Using {self.base_dir} as base directory")
         os.makedirs(self.base_dir, exist_ok=True)
         logger.info(f"Initialized GitService with base directory: {self.base_dir}")
+
+    def _git_env(self, auth_token: Optional[str] = None) -> Dict[str, str]:
+        """Environment for git commands that may need HTTPS credentials.
+
+        The token (if any) is supplied via GIT_ASKPASS so it never appears in
+        remote URLs, .git/config, or process arguments. Falls back to the
+        container's AUTH_TOKEN env var for fetch/pull/push after cloning.
+        """
+        token = auth_token or os.getenv("AUTH_TOKEN") or ""
+        env = dict(os.environ)
+        env.update(
+            {
+                "GIT_ASKPASS": _GIT_ASKPASS_SCRIPT,
+                "GIT_PASSWORD": token,
+                "GIT_TERMINAL_PROMPT": "0",
+            }
+        )
+        return env
 
     def clone_repository(
         self,
@@ -45,16 +103,20 @@ class GitService:
             Dict with results of the operation
         """
         try:
+            # Validate attacker-influenced identifiers before building paths/URLs.
+            _validate_segment(repo_owner, "repo_owner")
+            _validate_segment(repo_name, "repo_name")
+            _validate_branch(branch)
+            _validate_branch(create_branch, "create_branch")
+
             # Format repository path and URL
-            repo_path = self.base_dir / repo_owner/ repo_name
-            
-            # Build correct URL based on auth type
-            if auth_type == "github_app":
-                repo_url = f"https://x-access-token:{auth_token}@github.com/{repo_owner}/{repo_name}.git"
-                logger.info(f"Cloning {repo_owner}/{repo_name} with GitHub App token")
-            else:
-                repo_url = f"https://{auth_token}@github.com/{repo_owner}/{repo_name}.git"
-                logger.info(f"Cloning {repo_owner}/{repo_name} with OAuth token")
+            repo_path = self.base_dir / repo_owner / repo_name
+
+            # Tokenless remote URL: credentials are supplied via GIT_ASKPASS
+            # (see _git_env) so the token is never persisted in .git/config,
+            # command lines, or subprocess output readable via the file API.
+            repo_url = f"https://x-access-token@github.com/{repo_owner}/{repo_name}.git"
+            logger.info(f"Cloning {repo_owner}/{repo_name} ({auth_type} token via askpass)")
 
             # Ensure parent directories exist
             os.makedirs(repo_path.parent, exist_ok=True)
@@ -71,6 +133,7 @@ class GitService:
                 capture_output=True,
                 text=True,
                 check=False,
+                env=self._git_env(auth_token),
             )
 
             if result.returncode != 0:
@@ -128,6 +191,7 @@ class GitService:
                 capture_output=True,
                 text=True,
                 check=False,
+                env=self._git_env(),
             )
 
             if fetch_result.returncode != 0:
@@ -150,6 +214,7 @@ class GitService:
                 capture_output=True,
                 text=True,
                 check=False,
+                env=self._git_env(),
             )
 
             if pull_result.returncode != 0:
@@ -346,6 +411,9 @@ class GitService:
             Dict with results of the operation
         """
         try:
+            _validate_repo_name(repo_name)
+            _validate_branch(branch)
+            _validate_branch(base_branch, "base_branch")
             # Ensure the base repository exists
             base_repo_path = self.base_dir / repo_name / base_branch
             if not base_repo_path.exists():
@@ -382,6 +450,7 @@ class GitService:
                 capture_output=True,
                 text=True,
                 check=False,
+                env=self._git_env(),
             )
 
             if fetch_result.returncode != 0:
@@ -401,6 +470,7 @@ class GitService:
                 capture_output=True,
                 text=True,
                 check=False,
+                env=self._git_env(),
             )
 
             # Check if branch exists locally or remotely
@@ -473,6 +543,8 @@ class GitService:
             Dict with results of the operation
         """
         try:
+            _validate_repo_name(repo_name)
+            _validate_branch(branch)
             # Determine the repository path
             repo_path = self.base_dir / repo_name / branch.replace("/", os.sep)
 
@@ -491,7 +563,7 @@ class GitService:
                 # Add specific files
                 for file in files:
                     add_result = subprocess.run(
-                        ["git", "add", file],
+                        ["git", "add", "--", file],
                         cwd=str(repo_path),
                         capture_output=True,
                         text=True,
@@ -532,6 +604,7 @@ class GitService:
                 capture_output=True,
                 text=True,
                 check=False,
+                env=self._git_env(),
             )
 
             if not status_result.stdout.strip():
@@ -549,6 +622,7 @@ class GitService:
                 capture_output=True,
                 text=True,
                 check=False,
+                env=self._git_env(),
             )
 
             if commit_result.returncode != 0:
@@ -592,6 +666,8 @@ class GitService:
             Dict with results of the operation
         """
         try:
+            _validate_repo_name(repo_name)
+            _validate_branch(branch)
             # Determine the repository path
             repo_path = self.base_dir / repo_name / branch.replace("/", os.sep)
 
@@ -612,6 +688,7 @@ class GitService:
                 capture_output=True,
                 text=True,
                 check=False,
+                env=self._git_env(),
             )
 
             if pull_result.returncode != 0:
@@ -657,6 +734,8 @@ class GitService:
             Dict with results of the operation
         """
         try:
+            _validate_repo_name(repo_name)
+            _validate_branch(branch)
             # Determine the repository path
             repo_path = self.base_dir / repo_name / branch.replace("/", os.sep)
 
@@ -681,6 +760,7 @@ class GitService:
                 capture_output=True,
                 text=True,
                 check=False,
+                env=self._git_env(),
             )
 
             if push_result.returncode != 0:
@@ -722,6 +802,7 @@ class GitService:
             Dict with a list of branches and other details
         """
         try:
+            _validate_repo_name(repo_name)
             # Try to find the repository directory
             # First, check if a default branch like main or master exists
             repo_path = None
@@ -761,6 +842,7 @@ class GitService:
                 capture_output=True,
                 text=True,
                 check=False,
+                env=self._git_env(),
             )
 
             if fetch_result.returncode != 0:
@@ -777,6 +859,7 @@ class GitService:
                 capture_output=True,
                 text=True,
                 check=False,
+                env=self._git_env(),
             )
 
             if local_branches_result.returncode != 0:
@@ -795,6 +878,7 @@ class GitService:
                 capture_output=True,
                 text=True,
                 check=False,
+                env=self._git_env(),
             )
 
             if remote_branches_result.returncode != 0:

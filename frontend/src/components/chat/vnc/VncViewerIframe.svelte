@@ -2,8 +2,11 @@
   let noVncBaseUrl: string = "https://localhost:6901";
   let targetVncHost: string = "localhost"; // Host for noVNC to connect to (usually localhost from its perspective)
   let targetVncPort: number = 6901; // Port for noVNC to connect to (e.g., 5901, 6901 from docker-compose)
-  let vncUsername: string = "kasm-user";
-  let vncPassword: string = "vncpassword"; // The actual VNC server password
+  // SECURITY: no default credentials are shipped in the bundle. The user must
+  // supply the per-deployment VNC username/password (the backend now refuses
+  // to start containers with a known default password).
+  let vncUsername: string = "";
+  let vncPassword: string = "";
 
   let iframeSrc: string | null = null;
   let showConnectionSettings: boolean = true;
@@ -15,6 +18,11 @@
     if (!noVncBaseUrl || !targetVncHost || !targetVncPort) {
       connectionError =
         "Please fill in all required fields for noVNC connection.";
+      alert(connectionError);
+      return;
+    }
+    if (!vncUsername || !vncPassword) {
+      connectionError = "Please provide the VNC username and password.";
       alert(connectionError);
       return;
     }
@@ -32,7 +40,9 @@
     });
     iframeSrc = `${noVncBaseUrl}?${params.toString()}`;
     showConnectionSettings = false;
-    console.log(`Connecting iframe to: ${iframeSrc}`);
+    // SECURITY: deliberately not logging iframeSrc — it contains the password
+    // as a query parameter (noVNC URL scheme) and would leak to console/log
+    // collectors.
   }
 
   function disconnect() {
@@ -144,6 +154,7 @@
         src={iframeSrc}
         title="VNC Session via noVNC"
         class="w-full h-[600px] border border-gray-300 rounded-md shadow-inner"
+        sandbox="allow-scripts allow-same-origin"
         allowfullscreen
       ></iframe>
     </div>

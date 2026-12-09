@@ -5,7 +5,14 @@ set -e
 USER=${USER:-vncuser}
 HOME_DIR=/home/${USER}
 VNC_DIR=${HOME_DIR}/.vnc
-PASSWORD=${PASSWORD:-vncpassword}
+# SECURITY: the VNC password must be provided explicitly via the environment.
+# A well-known default (previously "vncpassword", also hardcoded in the frontend
+# and documented in the README) gives anyone who can reach the port a GUI shell
+# inside the container, which holds the user's GitHub token.
+if [ -z "${PASSWORD}" ] || [ "${PASSWORD}" = "vncpassword" ]; then
+  echo "ERROR: set a unique VNC_PASSWORD in the environment; refusing to use a known default." >&2
+  exit 1
+fi
 RESOLUTION=${RESOLUTION:-1920x1080}
 
 # Create necessary directories with proper permissions

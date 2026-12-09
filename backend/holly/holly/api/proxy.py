@@ -76,8 +76,12 @@ class MCPConfig(BaseModel):
 
 class ModelConfig(BaseModel):
     model: str = Field(default="openai/qwen3:32b")
-    base_url: str | None = Field(default="http://10.13.1.11:30000/v1")
-    api_key: str = Field(default="sk-test")
+    # No hardcoded internal endpoints or credential-shaped fallbacks: callers
+    # must supply the real per-user/per-mission configuration. Previously these
+    # defaulted to an internal LAN URL (http://10.13.1.11:30000/v1) and
+    # "sk-test", leaking infrastructure details and silently misrouting calls.
+    base_url: str | None = Field(default=None)
+    api_key: str = Field(default="")
     show_thinking: bool = Field(default=True)
     debug: bool = Field(default=False)
     temperature: float | None = Field(default=0.0)
@@ -96,13 +100,20 @@ class MCPProxyClient:
     Client for proxying requests to the REST MCP server.
     """
 
-    def __init__(self, url: str | None = None, timeout: int | None = None, model_config: ModelConfig = ModelConfig()):
+    def __init__(
+        self,
+        url: str | None = None,
+        timeout: int | None = None,
+        model_config: ModelConfig = ModelConfig(),
+        api_token: str | None = None,
+    ):
         """
         Initialize the MCP Proxy Client.
 
         Args:
             url: The base URL for the REST MCP server. If not provided, uses settings.REST_MCP_BASE_URL.
             timeout: The timeout for requests in seconds. If not provided, uses settings.REST_MCP_REQUEST_TIMEOUT.
+            api_token: Optional bearer token for the container REST API (REST_MCP_API_TOKEN).
         """
         if settings.REST_MCP_SERVER_LOCAL:
             self.base_url = settings.REST_MCP_BASE_URL
@@ -111,6 +122,7 @@ class MCPProxyClient:
         self.timeout = timeout or settings.REST_MCP_REQUEST_TIMEOUT
         self.verify_ssl = settings.REST_MCP_VERIFY_SSL
         self.model_config = model_config
+        self.api_token = api_token
 
         # Ensure base_url doesn't end with a slash
         if self.base_url.endswith("/"):
@@ -150,6 +162,10 @@ class MCPProxyClient:
             "Accept": "application/json",
             "Content-Type": "application/json",
         }
+
+        # Authenticate against the container REST API when a token is configured.
+        if self.api_token:
+            default_headers["Authorization"] = f"Bearer {self.api_token}"
 
         # For SSE requests, set the proper headers
         if stream:
@@ -202,11 +218,28 @@ class MCPProxyClient:
         # TODO: add model_config to the request
         return await self._make_request("GET", endpoint, params=params)
 
+    def _merge_model_config(self, data: dict[str, Any]) -> dict[str, Any]:
+        """Return a new dict combining the caller's data with the model config.
+
+        Builds a copy rather than mutating the caller's dict (which previously
+        leaked the api_key back into caller-owned data).
+        """
+        return {**data, **self.model_config.model_dump()}
+
+    @staticmethod
+    def _redacted(data: dict[str, Any]) -> dict[str, Any]:
+        """Copy of ``data`` with secret-ish fields masked for logging."""
+        redacted = dict(data)
+        for key in ("api_key", "apikey", "token", "auth_token", "password"):
+            if key in redacted:
+                redacted[key] = "***"
+        return redacted
+
     async def post(self, endpoint: str, data: dict[str, Any], params: dict[str, Any] | None = None) -> Any:
         """Make a POST request to the REST MCP server."""
-        data.update(self.model_config.model_dump())
-        logger.info(f"POSTING {endpoint} with: {data}")
-        return await self._make_request("POST", endpoint, data=data, params=params)
+        payload = self._merge_model_config(data)
+        logger.info(f"POSTING {endpoint} with: {self._redacted(payload)}")
+        return await self._make_request("POST", endpoint, data=payload, params=params)
 
     async def get_sse(self, endpoint: str, params: dict[str, Any] | None = None) -> httpx.Response:
         """
@@ -235,5 +268,5 @@ class MCPProxyClient:
         Returns:
             httpx.Response: The streaming response that can be used with aiter_lines().
         """
-        data.update(self.model_config.model_dump())
-        return await self._make_request("POST", endpoint, data=data, params=params, stream=True)
+        payload = self._merge_model_config(data)
+        return await self._make_request("POST", endpoint, data=payload, params=params, stream=True)
